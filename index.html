@@ -686,6 +686,7 @@ aside section{border:1px solid #CBD5E1;border-radius:8px;padding:10px;margin-bot
 #drop.over{background:#E2F1EF}#kpi{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px}#kpi div{border:1px solid #CBD5E1;border-radius:8px;padding:8px}#kpi b{display:block;font-size:20px}
 .shell #map{height:65vh}
 @media(max-width:760px){.shell{grid-template-columns:1fr}.appbar details>div{position:fixed;left:12px}}
+#board{max-height:240px;overflow:auto;margin:6px 0}.item{padding:8px 4px;border-bottom:1px solid #CBD5E1;cursor:pointer}aside label{display:block;margin:4px 0}#target{width:60px}
 </style></head><body>
 <div id="gate"><h2 style="margin:0">Field monitor</h2><div style="max-width:340px;font-size:13px">Authorised supervisors only. Enter your supervisor code.</div><input id="code" placeholder="Supervisor code" autocapitalize="characters"><button class="p" onclick="login()">Open</button><div id="gmsg" style="color:#FCA5A5;font-size:13px"></div></div>
 <header class="appbar"><b>Field Monitor</b><nav>
@@ -693,9 +694,14 @@ aside section{border:1px solid #CBD5E1;border-radius:8px;padding:10px;margin-bot
 <details><summary>Map</summary><div><button onclick="ENG.fitArea()">Zoom to boundary</button><button onclick="fitAll()">Zoom to all points</button><button id="bMe">My location</button><button onclick="fullMap()">Full screen</button></div></details>
 <details><summary>Tools</summary><div><button id="bMeas">Measure distance</button><button id="bTrack">Show tracks</button><button id="bClear">Clear tracks and measures</button><button onclick="refresh()">Refresh now</button></div></details>
 <details><summary>Reports</summary><div><button onclick="downloadMap()">Map (PNG) for report</button><button onclick="rebuild()">Rebuild server reports</button></div></details>
-<details><summary>Help</summary><div><button onclick="help()">How to use</button><button onclick="sessionStorage.clear();location.reload()">Sign out</button></div></details></nav></header>
+<details><summary>Help</summary><div><button onclick="help()">How to use</button><button onclick="sessionStorage.clear();localStorage.removeItem('monitor_data');location.reload()">Sign out</button></div></details></nav></header>
 <div id="tools"><select id="fApp"><option value="">HC and IR</option><option>HC</option><option>IR</option></select><select id="fWho"><option value="">All enumerators</option></select><input type="date" id="fDay"><input id="find" placeholder="Profile ID, name or lat, lon"><button id="bFind">Find</button></div>
 <div class="shell"><aside><div id="kpi"></div>
+<section><h3>Field board</h3><select id="view"><option value="alerts">Alerts</option><option value="profiles">Profiles</option><option value="today">Today's progress</option></select>
+<input id="q" placeholder="Search"><div id="board"></div>
+<label>Daily target per enumerator <input id="target" type="number" min="1" value="3"></label>
+<label>Refresh <select id="every"><option value="30">30 s</option><option value="60">1 min</option><option value="180">3 min (saves data)</option><option value="0">Off</option></select></label>
+<button onclick="share()">Share day summary</button></section>
 <section id="drop"><h3>Study area boundary</h3><button class="p" onclick="pick()">Upload boundary</button> <button onclick="removeArea()">Remove</button>
 <input id="areaFile" type="file" multiple hidden onchange="upload([...this.files])"><p>KML, KMZ, GeoJSON, zipped Shapefile (or .shp + .prj), CSV, GLB. You can also drop files here.</p>
 <label>UTM zone if the file has none <select id="zone"><option>36</option><option selected>37</option><option>38</option></select></label><p id="areaInfo">No boundary loaded.</p></section>
@@ -739,7 +745,7 @@ const personInfo = p => `<b>${p.name}</b><br>${p.app} ${p.profile || ''}<br>Batt
 // Two map engines with the same methods: Google Maps (when a key is in config.js) or OpenStreetMap
 const LEAF = {
   init() {
-    map = L.map('map').setView([9.0, 39.5], 6);
+    map = L.map('map', { preferCanvas: true }).setView([9.0, 39.5], 6);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: 'anonymous', attribution: '© OpenStreetMap contributors' }).addTo(map);
     this.area = L.geoJSON(null, { style: { color: '#1D4ED8', weight: 3, fillColor: '#3B82F6', fillOpacity: .12 } }).addTo(map);
     this.prof = L.layerGroup().addTo(map); this.live = L.layerGroup().addTo(map);
@@ -772,7 +778,7 @@ const GOOG = {
 async function start() {
   try { ENG = GKEY ? GOOG : LEAF; await ENG.init(); }
   catch (e) { $('map').innerHTML = ''; $('msg').textContent = e.message + '. Showing OpenStreetMap instead.'; ENG = LEAF; ENG.init(); }
-  refresh(); setInterval(refresh, 30000);
+  boot();
 }
 async function refresh() {
   try {
@@ -1091,5 +1097,93 @@ window.draw = function () {
 };
 $('lProf').onchange = $('lPeople').onchange = () => draw();
 $('lArea').onchange = () => ENG.setArea($('lArea').checked && AREA ? AREA : blank);
+</script>
+<script>
+// keep the boundary and last data on this phone
+const idb = (mode, f) => new Promise((res, rej) => { const o = indexedDB.open('monitor', 1); o.onupgradeneeded = () => o.result.createObjectStore('kv'); o.onerror = () => rej(o.error); o.onsuccess = () => { const t = o.result.transaction('kv', mode), r = f(t.objectStore('kv')); t.oncomplete = () => { res(r.result); o.result.close(); }; t.onerror = () => rej(t.error); }; });
+let KEPT = null, timer, busy = false, lastSig = '', prev = {}, speed = {}, known = null;
+const keep = async v => { KEPT = v; try { await idb('readwrite', o => o.put(v, 'area:' + SERVER)); } catch (e) { tell('This browser could not keep the boundary.'); } };
+const rawSend = send;
+send = async function (body) {
+  if (body.action !== 'savearea') return rawSend(body);
+  const name = body.filename || '';
+  await keep({ gj: AREA, name, pending: body });          // stored before the network is tried
+  const r = await rawSend(body);
+  await keep({ gj: AREA, name, pending: null });
+  return r;
+};
+async function boot() {
+  try { KEPT = await idb('readonly', o => o.get('area:' + SERVER)); } catch (e) { KEPT = null; }
+  if (KEPT && KEPT.gj) { AREA = KEPT.gj; ENG.setArea(AREA); ENG.fitArea(); showArea(KEPT.name); }
+  try { const c = JSON.parse(localStorage.getItem('monitor_data')); if (c) { DATA = c; draw(); tell('Showing saved data. Updating…'); } } catch (e) { /* none */ }
+  schedule(); refresh();
+}
+function schedule() { clearInterval(timer); const n = +$('every').value; if (n) timer = setInterval(() => { if (!document.hidden) refresh(); }, n * 1000); }
+refresh = async function () {
+  if (busy) return; busy = true;
+  try {
+    if (KEPT && KEPT.pending) { try { await rawSend(KEPT.pending); await keep({ ...KEPT, pending: null }); } catch (e) { /* retried next time */ } }
+    const r = await server({ action: 'live', code: CODE });
+    if (!r.ok) return tell(r.error);
+    if (r.area && !(KEPT && KEPT.pending)) {
+      const gj = JSON.parse(r.area);
+      if (JSON.stringify(gj) !== JSON.stringify(AREA)) { const first = !AREA; AREA = gj; ENG.setArea($('lArea').checked ? gj : blank); if (first) ENG.fitArea(); showArea(); await keep({ gj, name: '', pending: null }); }
+    }
+    r.people.forEach(p => { const o = prev[p.name]; if (o && p.lat && p.seen > o.seen) speed[p.name] = 3600000 * dist(o, p) / (p.seen - o.seen); if (p.lat) prev[p.name] = p; });
+    delete r.area; DATA = r;
+    const sig = JSON.stringify([r.people, r.profiles, r.people.map(minAgo)]);
+    if (sig !== lastSig) { lastSig = sig; draw(); }
+    try { localStorage.setItem('monitor_data', JSON.stringify(r)); } catch (e) { /* full */ }
+    tell('Updated ' + new Date().toLocaleTimeString() + (KEPT && KEPT.pending ? '. Boundary is kept on this phone, not yet on the server.' : ''));
+  } catch (e) { tell('No connection: showing the last saved data.'); }
+  finally { busy = false; }
+};
+function dist(a, b) { const r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lon - a.lon) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); }
+function inside(p) {
+  const polys = (AREA ? AREA.features : []).flatMap(f => f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates : []);
+  if (!polys.length) return null;
+  const hit = r => r.reduce((c, a, i) => { const b = r[(i + 1) % r.length]; return (a[1] > p.lat) !== (b[1] > p.lat) && +p.lon < (b[0] - a[0]) * (p.lat - a[1]) / (b[1] - a[1]) + a[0] ? !c : c; }, false);
+  return polys.some(g => hit(g[0]) && !g.slice(1).some(hit));
+}
+const safe = t => String(t ?? '').replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+const today = () => new Date().toLocaleDateString('en-CA');
+function alerts() {
+  const out = [];
+  DATA.people.forEach(p => {
+    const m = minAgo(p), w = [];
+    if (m > 30) w.push('not seen for ' + m + ' min');
+    if (p.battery !== '' && p.battery < 20) w.push('battery ' + p.battery + '%');
+    if (p.acc > 20) w.push('weak GPS ' + Math.round(p.acc) + ' m');
+    if (p.lat && inside(p) === false) w.push('outside boundary');
+    if (w.length) out.push({ t: p.name + ': ' + w.join(', '), p });
+  });
+  DATA.profiles.forEach(p => { if (!p.lat) out.push({ t: p.id + ': no position', p }); else if (inside(p) === false) out.push({ t: 'Profile ' + p.id + ' is outside the boundary', p }); });
+  return out;
+}
+function board() {
+  if (!DATA) return;
+  const v = $('view').value, q = $('q').value.toLowerCase();
+  let rows;
+  if (v === 'alerts') rows = alerts();
+  else if (v === 'profiles') rows = DATA.profiles.map(p => ({ p, t: `${p.id} · ${p.app} · ${p.enumerator} · ${p.result === '' ? 'n/a' : p.result}` }));
+  else rows = DATA.people.map(p => ({ p, t: `${p.name}: ${p.today} of ${$('target').value}${p.today >= +$('target').value ? ' ✓' : ''}` + (speed[p.name] > 0.5 ? ` · moving ${speed[p.name].toFixed(1)} km/h` : '') }));
+  rows = rows.filter(r => r.t.toLowerCase().includes(q)).slice(0, 100);
+  $('board').innerHTML = rows.map((r, i) => `<div class="item" data-i="${i}">${safe(r.t)}</div>`).join('') || '<p>Nothing to show.</p>';
+  $('board').onclick = e => { const d = e.target.closest('.item'); if (!d) return; const p = rows[d.dataset.i].p; if (!p.lat) return; if (ENG === GOOG) { map.setCenter({ lat: +p.lat, lng: +p.lon }); map.setZoom(17); } else map.setView([p.lat, p.lon], 17);
+    $('info').innerHTML = `${safe(p.id || p.name)} · <a target="_blank" href="https://www.google.com/maps/dir/?api=1&destination=${+p.lat},${+p.lon}">Navigate there</a>`; $('map').scrollIntoView({ behavior: 'smooth' }); };
+  const a = alerts().map(x => x.t.replace(/\d+/g, ''));
+  if (known && a.some(x => !known.has(x)) && navigator.vibrate) navigator.vibrate(200);
+  known = new Set(a);
+}
+async function share() {
+  if (!DATA) return;
+  const d = DATA.profiles.filter(p => p.date === today()), text = `${CONF.projectName || 'Field'} ${today()}: ${d.length} profile(s) today (HC ${d.filter(p => p.app === 'HC').length}, IR ${d.filter(p => p.app === 'IR').length}), ${DATA.profiles.length} in total.\n` + DATA.people.map(p => `${p.name}: ${p.today}`).join('\n') + '\n' + alerts().slice(0, 10).map(a => a.t).join('\n');
+  try { if (navigator.share) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); tell('Summary copied.'); } } catch (e) { /* cancelled */ }
+}
+const drawn = window.draw; window.draw = function () { drawn.apply(this, arguments); board(); };
+$('view').onchange = $('q').oninput = $('target').onchange = board;
+$('every').onchange = schedule;
+document.addEventListener('visibilitychange', () => { if (!document.hidden && timer) refresh(); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body></html>
