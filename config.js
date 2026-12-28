@@ -2,7 +2,7 @@
 window.PROJECT_CONFIG = {
   licenseUrl: '',           // provider's licence server /exec address
   licenseId: '',            // this client's ID from the licence sheet
-  serverUrl: '',
+  serverUrl: 'https://script.google.com/macros/s/AKfycbya4VtASuei5qTOvQVyt92zr-St8QvqdnyluypleWLhHLrzm7ZwcVQxa2jXfKzl3AdqZA/exec',
   projectName: 'HE_EEC',
   googleMapsKey: ''   // optional: Google Maps JavaScript API key (also enable Maps Static API for the map download). Empty = OpenStreetMap
 };
