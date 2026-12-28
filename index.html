@@ -684,8 +684,9 @@ table{border-collapse:collapse;width:100%;font-size:12px;background:#fff} th{bac
 .shell{display:grid;grid-template-columns:280px minmax(0,1fr)}aside{padding:10px;border-right:1px solid #CBD5E1;font-size:13px}
 aside section{border:1px solid #CBD5E1;border-radius:8px;padding:10px;margin-bottom:10px}aside h3{margin:0 0 8px;font-size:14px}aside select{width:auto}
 #drop.over{background:#E2F1EF}#kpi{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px}#kpi div{border:1px solid #CBD5E1;border-radius:8px;padding:8px}#kpi b{display:block;font-size:20px}
+.shell main,.shell aside{min-width:0;overflow-x:auto}
 .shell #map{height:65vh}
-@media(max-width:760px){.shell{grid-template-columns:1fr}.appbar details>div{position:fixed;left:12px}}
+@media(max-width:760px){.shell{grid-template-columns:minmax(0,1fr)}.shell>*{min-width:0}.appbar details>div{position:fixed;left:12px}}
 #board{max-height:240px;overflow:auto;margin:6px 0}.item{padding:8px 4px;border-bottom:1px solid #CBD5E1;cursor:pointer}aside label{display:block;margin:4px 0}#target{width:60px}
 </style></head><body>
 <div id="gate"><h2 style="margin:0">Field monitor</h2><div style="max-width:340px;font-size:13px">Authorised supervisors only. Enter your supervisor code.</div><input id="code" placeholder="Supervisor code" autocapitalize="characters"><button class="p" onclick="login()">Open</button><div id="gmsg" style="color:#FCA5A5;font-size:13px"></div></div>
@@ -706,6 +707,7 @@ aside section{border:1px solid #CBD5E1;border-radius:8px;padding:10px;margin-bot
 <input id="areaFile" type="file" multiple hidden onchange="upload([...this.files])"><p>KML, KMZ, GeoJSON, zipped Shapefile (or .shp + .prj), CSV, GLB. You can also drop files here.</p>
 <label>UTM zone if the file has none <select id="zone"><option>36</option><option selected>37</option><option>38</option></select></label><p id="areaInfo">No boundary loaded.</p></section>
 <section><h3>Layers</h3><label><input type="checkbox" id="lArea" checked> Boundary</label> <label><input type="checkbox" id="lProf" checked> Profiles</label> <label><input type="checkbox" id="lPeople" checked> Enumerators</label></section></aside><main>
+<div id="info" style="padding:4px 12px;font-weight:600"></div>
 <div id="msg">Waiting for data…</div><div id="map"></div>
 <div id="totals" style="padding:6px 12px;font-weight:600"></div>
 <div class="wrap"><table id="tbl"></table></div>
@@ -729,7 +731,7 @@ async function login() {
   try {
     const r = await server({ action: 'verify', code: CODE });
     if (!r.ok || r.role !== 'Supervisor') { $('gmsg').textContent = r.ok ? 'This code is not a supervisor code.' : r.error; return; }
-    sessionStorage.setItem('monitor_code', CODE); $('gate').style.display = 'none'; start();
+    sessionStorage.setItem('monitor_code', CODE); $('gate').style.display = 'none'; if (r.notice) { const n = document.createElement('div'); n.textContent = r.notice; n.style.cssText = 'background:#FEF3C7;color:#78350F;padding:8px 14px;font-weight:600'; document.body.prepend(n); } start();
   } catch (e) { $('gmsg').textContent = 'Could not reach the project server.'; }
 }
 const GKEY = CONF.googleMapsKey || '';
@@ -1185,5 +1187,36 @@ $('view').onchange = $('q').oninput = $('target').onchange = board;
 $('every').onchange = schedule;
 document.addEventListener('visibilitychange', () => { if (!document.hidden && timer) refresh(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+<script>
+/* licence check: sends only the client ID, never field data */
+(() => {
+  const C = window.PROJECT_CONFIG || {}; if (!C.licenseUrl) return;
+  const KEY = 'licence:' + C.licenseId;
+  const read = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; } };
+  function show(text, block) {
+    let d = document.getElementById('licBox');
+    if (!text) { if (d) d.remove(); return; }
+    if (!d) { d = document.createElement('div'); d.id = 'licBox'; document.body.appendChild(d); }
+    d.textContent = text;
+    d.style.cssText = 'position:fixed;left:0;right:0;z-index:99999;font:600 15px system-ui;text-align:center;' + (block ? 'top:0;bottom:0;padding:40vh 24px 0;background:#0F3D3A;color:#fff' : 'bottom:0;padding:8px;background:#FEF3C7;color:#78350F');
+  }
+  function apply() {
+    const s = read(), now = Date.now();
+    if (!s) return show('Connect to the internet to activate this app.', true);
+    if (!s.ok) return show(s.msg, true);
+    if (s.until && new Date().toISOString().slice(0, 10) > s.until) return show('Licence period has ended. Connect to the internet to check for renewal.', true);
+    if (now - s.at > (C.graceDays || 14) * 864e5 || now < s.at - 864e5) return show('Connect to the internet to recheck the licence.', true);
+    show(s.msg, false);
+  }
+  async function check() {
+    try {
+      const r = await (await fetch(C.licenseUrl + '?id=' + encodeURIComponent(C.licenseId), { cache: 'no-store' })).json();
+      if (typeof r.ok === 'boolean') localStorage.setItem(KEY, JSON.stringify({ ...r, at: Date.now() }));
+    } catch (e) { /* offline: rely on the last answer */ }
+    apply();
+  }
+  apply(); check(); addEventListener('online', check); setInterval(check, 6 * 3600000);
+})();
 </script>
 </body></html>
